@@ -66,7 +66,13 @@ const SAMPLE_RESOURCES: ResourceSnapshot[] = [
   },
 ];
 
-test('Budget threshold progression on $100 budget ($75, $90, $100, $120, $130, $131)', () => {
+test('Budget threshold progression on $100 budget ($50, $75, $90, $100, $120, $130, $131)', () => {
+  const m50 = calculateBudgetMetrics({ monthlyBudget: 100, actualSpend: 50, daysElapsed: 15 });
+  assert.equal(m50.percentageConsumed, 50);
+  assert.equal(m50.computedStatus, 'healthy');
+  assert.equal(m50.highestAlert?.alertType, 'informational');
+  assert.equal(m50.reachedProtectionThreshold, false);
+
   const m75 = calculateBudgetMetrics({ monthlyBudget: 100, actualSpend: 75, daysElapsed: 15 });
   assert.equal(m75.percentageConsumed, 75);
   assert.equal(m75.computedStatus, 'warning');

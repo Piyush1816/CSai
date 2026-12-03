@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "CloudShield AI",
+  "description": "AI-powered cloud financial intelligence, project-level AWS budget protection, predictive spend telemetry, and controlled service restoration platform.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
