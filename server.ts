@@ -17,7 +17,9 @@ async function startServer() {
 const PORT = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
 
-  await initializeDatabaseSchema();
+  void initializeDatabaseSchema().catch((err) => {
+    console.error('Background database schema check failed:', err);
+  });
 
   app.set('trust proxy', 1);
 
@@ -74,6 +76,24 @@ const PORT = Number(process.env.PORT) || 3000;
     message: { error: 'Too many authentication attempts. Please try again later.' },
   });
 
+  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Public health check endpoint registered BEFORE authenticated /api routers
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      service: 'cloudshield-ai',
+      geminiConfigured: Boolean(
+        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+      ),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.use('/api', apiLimiter);
   app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/projects', projectRoutes);
@@ -81,17 +101,13 @@ const PORT = Number(process.env.PORT) || 3000;
   app.use('/api/projects', protectionRoutes);
   app.use('/api', awsAndSystemRoutes);
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'cloudshield-ai', timestamp: new Date().toISOString() });
-  });
-
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     console.error('Unhandled server error:', err);
-    res.status(500).json({ error: 'An unexpected server error occurred.' });
+    res.status(500).json({ error: err.message || 'An unexpected server error occurred.' });
   });
 
   if (!isProd) {

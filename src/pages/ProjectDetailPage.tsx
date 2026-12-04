@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Area,
@@ -157,8 +157,21 @@ export const ProjectDetailPage: React.FC = () => {
   const [chatInput, setChatInput] = useState('');
   const [activeConvId, setActiveConvId] = useState<number | undefined>(undefined);
   const [sendingChat, setSendingChat] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const sendingChatRef = useRef(false);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [simulating, setSimulating] = useState(false);
+
+  // Reset isolated project chat state whenever switching between projects
+  useEffect(() => {
+    setActiveConvId(undefined);
+    setConversations([]);
+    setChatError(null);
+    setChatInput('');
+    sendingChatRef.current = false;
+    setSendingChat(false);
+  }, [projectId]);
 
   const loadAll = useCallback(async () => {
     if (!Number.isInteger(projectId) || projectId <= 0) {
@@ -186,15 +199,18 @@ export const ProjectDetailPage: React.FC = () => {
       );
       setPolicyThreshold(String(protResp.policy?.thresholdPercentage ?? 130));
       setConversations(convResp.conversations);
-      if (convResp.conversations.length > 0 && !activeConvId) {
-        setActiveConvId(convResp.conversations[0].id);
-      }
+      setActiveConvId((prev) => {
+        if (prev && convResp.conversations.some((c) => c.id === prev)) {
+          return prev;
+        }
+        return convResp.conversations[0]?.id;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load project workspace.');
     } finally {
       setLoading(false);
     }
-  }, [projectId, activeConvId]);
+  }, [projectId]);
 
   useEffect(() => {
     loadAll();
@@ -464,34 +480,83 @@ export const ProjectDetailPage: React.FC = () => {
   };
 
   const handleSendChat = async (promptOverride?: string) => {
+    if (sendingChatRef.current || sendingChat) return;
     const text = (promptOverride ?? chatInput).trim();
     if (!text) return;
+
+    sendingChatRef.current = true;
     setSendingChat(true);
+    setChatError(null);
     setBannerMsg(null);
+
+    const validConvId =
+      activeConvId && conversations.some((c) => c.id === activeConvId)
+        ? activeConvId
+        : conversations[0]?.id;
+
     try {
       const resp = await apiFetch<{
         conversationId: number;
+        conversationTitle?: string;
         userMessage: { id: number; sender: string; message: string; createdAt: string };
         assistantMessage: { id: number; sender: string; message: string; createdAt: string };
+        messages?: Array<{ id: number; sender: string; message: string; createdAt: string }>;
       }>(`/api/projects/${projectId}/ai/chat`, {
         method: 'POST',
+        timeoutMs: 45000,
         body: JSON.stringify({
           message: text,
-          conversationId: activeConvId,
+          conversationId: validConvId,
         }),
       });
-      setChatInput('');
+
+      if (promptOverride === undefined) {
+        setChatInput('');
+      }
       setActiveConvId(resp.conversationId);
-      const convResp = await apiFetch<{ conversations: AiConversation[] }>(
-        `/api/projects/${projectId}/ai/conversations`
-      );
-      setConversations(convResp.conversations);
+
+      setConversations((prev) => {
+        const updatedMessages =
+          resp.messages && resp.messages.length > 0
+            ? resp.messages
+            : [
+                ...(prev.find((c) => c.id === resp.conversationId)?.messages ?? []),
+                resp.userMessage,
+                resp.assistantMessage,
+              ];
+
+        const exists = prev.some((c) => c.id === resp.conversationId);
+        if (exists) {
+          return prev.map((c) =>
+            c.id === resp.conversationId ? { ...c, messages: updatedMessages } : c
+          );
+        }
+        return [
+          {
+            id: resp.conversationId,
+            title: resp.conversationTitle || text.slice(0, 64),
+            messages: updatedMessages,
+          },
+          ...prev,
+        ];
+      });
     } catch (err) {
-      setBannerMsg(err instanceof Error ? err.message : 'Gemini project assistant unavailable.');
+      const errMsg =
+        err instanceof Error ? err.message : 'Gemini project assistant is currently unavailable.';
+      setChatError(errMsg);
     } finally {
+      sendingChatRef.current = false;
       setSendingChat(false);
     }
   };
+
+  useEffect(() => {
+    if (tab !== 'assistant') return;
+    const el = chatScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [tab, conversations, activeConvId, sendingChat, chatError]);
 
   if (loading && !detail) {
     return (
@@ -1671,7 +1736,10 @@ export const ProjectDetailPage: React.FC = () => {
               <span className="text-[11px] text-slate-400">Persisted in PostgreSQL</span>
             </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-5 max-h-[440px]">
+            <div
+              ref={chatScrollRef}
+              className="flex-1 space-y-4 overflow-y-auto p-5 max-h-[440px]"
+            >
               {!activeConv || activeConv.messages.length === 0 ? (
                 <div className="my-auto py-16 text-center text-xs text-slate-400 space-y-2">
                   <Bot className="mx-auto h-7 w-7 text-cyan-400/70" />
@@ -1703,12 +1771,30 @@ export const ProjectDetailPage: React.FC = () => {
                   Gemini is analyzing {project.name}’s financial context...
                 </div>
               )}
+              {chatError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-xs text-red-200 flex items-start justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{chatError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChatError(null)}
+                    className="text-[11px] font-medium text-red-300 hover:text-white shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
             </div>
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                handleSendChat();
+                void handleSendChat();
               }}
               className="border-t border-white/10 p-3.5 flex items-center gap-2.5 bg-[#070c1e]"
             >
@@ -1716,6 +1802,12 @@ export const ProjectDetailPage: React.FC = () => {
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendChat();
+                  }
+                }}
                 placeholder={`Ask Gemini about ${project.name}'s budget, waste, or restoration...`}
                 className="flex-1 rounded-xl border border-white/10 bg-[#050814] px-4 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-400/50 focus:outline-none"
               />
